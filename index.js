@@ -61,9 +61,10 @@ function draw(parent,row,c,status){
  if(x.note)add(inside,'p',x.note)
 
  for(const [label,value] of (x.kind==='relational'?[['Потребность в близости',x.mind],['Самоконтроль',x.control]]:[['Физический дискомфорт',x.body],['Психологическая тяга',x.mind],['Самоконтроль',x.control]])){
- add(inside,'small',label+' · '+(label==='Физический дискомфорт'&&x.body===0&&!x.lastUseKnown?'нет данных':Number(value.toFixed(2))+'%'))
+ add(inside,'small',label+' · '+(label==='Физический дискомфорт'&&!x.bodyKnown?(x.event?'нет подтверждённой оценки':'сцена ещё не оценена'):Number(value.toFixed(2))+'%'))
  const meter=add(inside,'progress')
  meter.max=100;meter.value=value
+ if(label==='Физический дискомфорт'&&x.bodyReason)add(inside,'p',(x.assessed?'':'Прошлое наблюдение · ')+x.bodyReason)
  }
  if(x.kind!=='relational')add(inside,'small','Последний раз · '+x.last)
  if(row.id===c.chat.findLastIndex(m=>!m.is_user&&!m.is_system))button(inside,'Редактировать',()=>{
@@ -143,7 +144,7 @@ function init(){
  const drawer=add(document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings'),'div','','inline-drawer')
  drawer.id='nvl-pulse'
  const header=add(drawer,'div','','inline-drawer-toggle inline-drawer-header')
- add(header,'b','🪻 NVLD-Pulse 🪻 · 3.12.0-alpha')
+ add(header,'b','🪻 NVLD-Pulse 🪻 · 3.13.0-alpha')
  add(header,'div','','inline-drawer-icon fa-solid fa-circle-chevron-down down')
  const root=add(drawer,'div','','inline-drawer-content')
  const box=add(root,'details')
@@ -381,7 +382,8 @@ function init(){
  try{
  const source=selection===null?null:initialSource(c,selection)
  if(source&&!source.bot&&!source.player&&!source.messages.length){notice='Нет описаний или сообщений для анализа.';return}
- const {changes,discoveries}=await analyze(c,connection,row,controller.signal,source)
+ const before=source?row:timeline(c.chat,data.rules,{...data.events,[row.key]:[]})[row.id]
+ const {changes,discoveries}=await analyze(c,connection,before,controller.signal,source)
  const current=context()
  if(controller.signal.aborted||current.chatId!==c.chatId||current.chatMetadata!==c.chatMetadata||api!==connection||JSON.stringify(data.rules)!==version||timeline(current.chat,data.rules).findLast(Boolean)?.key!==row.key||source&&JSON.stringify(initialSource(current,selection))!==JSON.stringify(source)){if(pending===controller)notice='Данные изменились. Повтори анализ.';return}
  data.events??={}
@@ -492,7 +494,7 @@ function init(){
  e.preventDefault()
  if(!person.value.trim()||!name.value.trim())return
  if(old)data.rules[old.key].end=row.id
- data.rules.push({key:data.rules.length,id:row.id,start:row.now,role:role.value,kind:kind.value,person:person.value.trim(),name:name.value.trim(),base:kind.value==='relational'?0:+base.value,minutes:kind.value==='relational'?0:+minutes.value,effects,note:note.value.trim(),mind:+mind.value,control:+control.value,last:kind.value==='relational'?'нет данных':last.value})
+ data.rules.push({key:data.rules.length,id:row.id,start:row.now,role:role.value,kind:kind.value,person:person.value.trim(),name:name.value.trim(),bodyKnown:kind.value!=='relational',base:kind.value==='relational'?0:+base.value,minutes:kind.value==='relational'?0:+minutes.value,effects,note:note.value.trim(),mind:+mind.value,control:+control.value,last:kind.value==='relational'?'нет данных':last.value})
  save()
  }
  person.focus()
