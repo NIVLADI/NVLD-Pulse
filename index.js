@@ -1,5 +1,5 @@
 import {storeKey,restoreKey} from './vault.js'
-import {timeline,stamp,analyze,defaults,initialSource,promptFor,visible,endpoint,request,listModels,suggestDependency,suggestEffects} from './core.js'
+import {briefState,timeline,stamp,analyze,defaults,initialSource,promptFor,visible,endpoint,request,listModels,suggestDependency,suggestEffects} from './core.js'
 const context=()=>SillyTavern.getContext()
 function add(parent,tag,text='',cls=''){
  const e=document.createElement(tag)
@@ -16,7 +16,7 @@ function button(parent,label,fn){
 }
 let analysisApi=null
 function draw(parent,row,c,status){
- const list=visible(row,c)
+ const list=visible(row,c,true)
  const pendingSuggestions=(c.chatMetadata.pulseV1?.suggestions||[]).filter(p=>p.scene===row.key)
  if(!list.length&&!pendingSuggestions.length)return
  const card=add(parent,'aside','','pulse-card pulse-scene')
@@ -33,11 +33,10 @@ function draw(parent,row,c,status){
  items.push(x)
  groups.set(x.person,items)
  }
- for(const [person,items] of groups){
+ for(const x of list){
  const line=add(brief,'div')
- add(line,'b',person+' · ')
- const latest=items.find(x=>x.event?.reason)||items.find(x=>x.id===row.id&&x.initialReason)
- line.append(latest?.event?.reason||latest?.initialReason||items[0].effect||'Без заметных изменений.')
+ add(line,'b',x.person+' · '+x.name+' — ')
+ line.append(briefState(x))
  }
  const open=button(card,'◈',()=>{
  const dialog=add(document.body,'dialog','','pulse-dialog')
@@ -47,8 +46,7 @@ function draw(parent,row,c,status){
  for(const [person,items] of groups){
  const group=add(dialog,'section','','pulse-person')
  add(group,'h4',person)
- const latest=items.find(x=>x.event?.reason)||items.find(x=>x.id===row.id&&x.initialReason)
- add(group,'p',latest?.event?.reason||latest?.initialReason||items[0].effect||'Без заметных изменений.')
+ for(const x of items)add(group,'p',x.name+' · '+briefState(x))
  for(const x of items){
  const detail=add(group,'details','','pulse-dependency')
  add(detail,'summary',x.name+' · '+x.state)
@@ -61,7 +59,7 @@ function draw(parent,row,c,status){
  if(x.currentEffect)add(inside,'p','Сейчас · '+x.currentEffect)
  else add(inside,'p','Текущий эффект · не подтверждён')
  if(x.note)add(inside,'p',x.note)
- if(x.event?.reason&&x!==latest)add(inside,'p',x.event.reason)
+
  for(const [label,value] of (x.kind==='relational'?[['Потребность в близости',x.mind],['Самоконтроль',x.control]]:[['Физический дискомфорт',x.body],['Психологическая тяга',x.mind],['Самоконтроль',x.control]])){
  add(inside,'small',label+' · '+(label==='Физический дискомфорт'&&x.body===0&&!x.lastUseKnown?'нет данных':Number(value.toFixed(2))+'%'))
  const meter=add(inside,'progress')
@@ -122,6 +120,7 @@ function draw(parent,row,c,status){
  const events=data.events[row.key]??=[]
  let current=events.find(e=>e.id===x.key)
  if(!current){current={id:x.key,present:true,shown:false,body:0,mind:0,control:0,reason:'Ручная правка'};events.push(current)}
+ current.manualEffect=current.currentEffect!==inputs.currentEffect.value.trim().slice(0,500)||!!current.manualEffect
  current.currentEffect=inputs.currentEffect.value.trim().slice(0,500)
  data.events[row.key]=events
  c.saveMetadataDebounced()
@@ -144,7 +143,7 @@ function init(){
  const drawer=add(document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings'),'div','','inline-drawer')
  drawer.id='nvl-pulse'
  const header=add(drawer,'div','','inline-drawer-toggle inline-drawer-header')
- add(header,'b','🪻 NVLD-Pulse 🪻 · 3.11.0-alpha')
+ add(header,'b','🪻 NVLD-Pulse 🪻 · 3.12.0-alpha')
  add(header,'div','','inline-drawer-icon fa-solid fa-circle-chevron-down down')
  const root=add(drawer,'div','','inline-drawer-content')
  const box=add(root,'details')
@@ -386,7 +385,11 @@ function init(){
  const current=context()
  if(controller.signal.aborted||current.chatId!==c.chatId||current.chatMetadata!==c.chatMetadata||api!==connection||JSON.stringify(data.rules)!==version||timeline(current.chat,data.rules).findLast(Boolean)?.key!==row.key||source&&JSON.stringify(initialSource(current,selection))!==JSON.stringify(source)){if(pending===controller)notice='Данные изменились. Повтори анализ.';return}
  data.events??={}
- const results=source?[...(data.events[row.key]||[])]:changes
+ const previous=data.events[row.key]||[]
+ const results=source?[...previous]:changes.map(change=>{
+ const manual=previous.find(e=>e.id===change.id&&e.manualEffect)
+ return manual?{...change,currentEffect:manual.currentEffect,manualEffect:true}:change
+ })
  if(!source&&discoveries.length){data.suggestions??=[];for(const x of discoveries)if(!data.suggestions.some(p=>p.person===x.person&&p.name===x.name))data.suggestions.push({...x,scene:row.key})}
  for(const x of source?discoveries:[]){
  const id=data.rules.length
@@ -419,7 +422,7 @@ function init(){
  add(line,'small',suggestion.reason)
  button(line,'Добавить',()=>{
  const id=data.rules.length
- data.rules.push({key:id,id:row.id,start:row.now,person:suggestion.person,name:suggestion.name,role:suggestion.role,base:0,mind:suggestion.mind,control:70,minutes:0,last:'нет данных',effects:defaults,initialReason:suggestion.reason,baseline:suggestion.baseline,usualEffect:suggestion.usualEffect,withdrawalEffect:suggestion.withdrawalEffect})
+ data.rules.push({key:id,id:row.id,start:row.now,person:suggestion.person,name:suggestion.name,kind:suggestion.kind,role:suggestion.role,base:0,mind:suggestion.mind,control:70,minutes:0,last:'нет данных',effects:defaults,initialReason:suggestion.reason,baseline:suggestion.baseline,usualEffect:suggestion.usualEffect,withdrawalEffect:suggestion.withdrawalEffect})
  data.suggestions=data.suggestions.filter(p=>p!==suggestion)
  save()
  })
@@ -551,14 +554,13 @@ function init(){
  })
  }
  const c=context()
- let lastCompleted=-1
+ let analysisTimer
  const complete=()=>{
  const current=context()
  const id=current.chat.findLastIndex(m=>!m.is_user&&!m.is_system)
- if(id<0||id===lastCompleted)return
- lastCompleted=id
- clearTimeout(timer)
- timer=setTimeout(()=>refresh(id),150)
+ if(id<0||pending)return
+ clearTimeout(analysisTimer)
+ analysisTimer=setTimeout(()=>refresh(id),150)
  }
  if(c.eventTypes.MESSAGE_SENT)c.eventSource.on(c.eventTypes.MESSAGE_SENT,()=>refresh())
  if(c.eventTypes.GENERATION_ENDED)c.eventSource.on(c.eventTypes.GENERATION_ENDED,complete)
@@ -570,7 +572,7 @@ function init(){
  if(c.eventTypes.CHAT_CHANGED)c.eventSource.on(c.eventTypes.CHAT_CHANGED,()=>{
  pending?.abort()
  pending=null
- lastCompleted=-1
+ clearTimeout(analysisTimer)
  document.querySelectorAll('dialog.pulse-dialog').forEach(d=>d.close())
  notice=''
  refresh()
