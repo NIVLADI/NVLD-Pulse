@@ -144,7 +144,7 @@ function init(){
  const drawer=add(document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings'),'div','','inline-drawer')
  drawer.id='nvl-pulse'
  const header=add(drawer,'div','','inline-drawer-toggle inline-drawer-header')
- add(header,'b','🪻 NVLD-Pulse 🪻 · 3.10.0-alpha')
+ add(header,'b','🪻 NVLD-Pulse 🪻 · 3.11.0-alpha')
  add(header,'div','','inline-drawer-icon fa-solid fa-circle-chevron-down down')
  const root=add(drawer,'div','','inline-drawer-content')
  const box=add(root,'details')
@@ -430,6 +430,24 @@ function init(){
  add(advanced,'summary','Ручная настройка · '+row.items.length)
  advanced.open=expanded
  advanced.ontoggle=()=>{if(advanced.isConnected)expanded=advanced.open}
+ function targetFields(parent,initialRole='bot',initialName=''){
+ const role=add(add(parent,'label','Кого отслеживать'),'select','','text_pole')
+ for(const [value,title] of [['bot','Бот'],['player','Персона'],['npc','NPC']])add(role,'option',title).value=value
+ role.value=['bot','player','npc'].includes(initialRole)?initialRole:'bot'
+ const person=add(add(parent,'label','Имя NPC'),'input','','text_pole')
+ person.placeholder='Имя персонажа в чате'
+ let npcName=initialRole==='npc'?initialName:''
+ const sync=()=>{
+  const npc=role.value==='npc'
+  person.closest('label').firstChild.textContent=npc?'Имя NPC':'Имя персонажа'
+  person.required=npc
+  if(npc){person.readOnly=false;person.value=npcName}
+  else{person.readOnly=true;person.value=role.value==='bot'?(c.name2||''):(c.name1||'')}
+ }
+ role.onchange=()=>{if(role.value!=='npc'&&!person.readOnly)npcName=person.value;sync()}
+ sync()
+ return {role,person}
+ }
  function edit(old,use=false){
  ui.querySelector('form')?.remove()
  const form=add(advanced,'form')
@@ -442,15 +460,13 @@ function init(){
  if(max){f.min=0;f.max=max;f.step=1}
  return f
  }
- const person=field('Персонаж, игрок или NPC',old?.person??c.name2)
+ const inferredRole=old?.role==='bot'||old?.role==='player'||old?.role==='npc'?old.role:!old||old.person===c.name2?'bot':old.person===c.name1?'player':'npc'
+ const {role,person}=targetFields(form,inferredRole,old?.person)
  const name=field('Привычка или зависимость',old?.name)
  const kind=add(add(form,'label','Тип зависимости'),'select','','text_pole')
  add(kind,'option','Привычка или вещество').value='habit'
  add(kind,'option','Отношения с человеком').value='relational'
  kind.value=old?.kind||'habit'
- const role=add(add(form,'label','Роль'),'select','','text_pole')
- for(const [v,t] of [['auto','По имени'],['bot','Бот'],['player','Игрок'],['npc','NPC']])add(role,'option',t).value=v
- role.value=old?.role||'auto'
  const note=field('Как персонаж это проявляет',old?.note||'')
  note.required=false
  note.placeholder='Например, при людях держится спокойно'
@@ -473,7 +489,7 @@ function init(){
  e.preventDefault()
  if(!person.value.trim()||!name.value.trim())return
  if(old)data.rules[old.key].end=row.id
- data.rules.push({key:data.rules.length,id:row.id,start:row.now,role:role.value==="auto"?undefined:role.value,kind:kind.value,person:person.value.trim(),name:name.value.trim(),base:kind.value==='relational'?0:+base.value,minutes:kind.value==='relational'?0:+minutes.value,effects,note:note.value.trim(),mind:+mind.value,control:+control.value,last:kind.value==='relational'?'нет данных':last.value})
+ data.rules.push({key:data.rules.length,id:row.id,start:row.now,role:role.value,kind:kind.value,person:person.value.trim(),name:name.value.trim(),base:kind.value==='relational'?0:+base.value,minutes:kind.value==='relational'?0:+minutes.value,effects,note:note.value.trim(),mind:+mind.value,control:+control.value,last:kind.value==='relational'?'нет данных':last.value})
  save()
  }
  person.focus()
@@ -494,16 +510,14 @@ function init(){
  button(advanced,'＋ Добавить вручную',()=>edit())
  const ai=add(ui,'details')
  add(ai,'summary','Добавить с помощью ИИ')
- const nameLabel=add(ai,'label','Персонаж')
- const personInput=add(nameLabel,'input','','text_pole')
- personInput.value=c.name2||''
+ const {role:aiRole,person:personInput}=targetFields(ai)
  const habitLabel=add(ai,'label','Зависимость или привычка')
  const habitInput=add(habitLabel,'input','','text_pole')
  habitInput.placeholder='Например, курение или никотин'
  add(ai,'small','Модель изучит отмеченные источники первоначального анализа. После ответа проверь описание и начальные показатели перед сохранением.')
  const result=add(ai,'div')
  button(ai,'Подготовить запись',async()=>{
- const person=personInput.value.trim(),habit=habitInput.value.trim()
+ const person=personInput.value.trim(),habit=habitInput.value.trim(),selectedRole=aiRole.value
  if(!person||!habit){result.textContent='Укажи персонажа и зависимость.';return}
  if(!ready){result.textContent='Сначала настрой подключение.';return}
  if(pending){result.textContent='Дождись завершения текущего анализа.';return}
@@ -515,8 +529,8 @@ function init(){
  pending=controller
  const timeout=setTimeout(()=>controller.abort(),60000)
  try{
- const proposal=await suggestDependency(c,api,person,habit,source,controller.signal)
- if(controller.signal.aborted||context().chatId!==c.chatId||JSON.stringify(initialSource(context(),selection))!==JSON.stringify(source)){result.textContent='Чат изменился. Повтори запрос.';return}
+ const proposal=await suggestDependency(c,api,person,habit,source,controller.signal,selectedRole)
+ if(controller.signal.aborted||context().chatId!==c.chatId||aiRole.value!==selectedRole||personInput.value.trim()!==person||habitInput.value.trim()!==habit||JSON.stringify(initialSource(context(),selection))!==JSON.stringify(source)){result.textContent='Данные изменились. Повтори запрос.';return}
  result.replaceChildren()
  const preview=add(result,'div')
  add(preview,'b',proposal.person+' · '+proposal.habit)
@@ -524,11 +538,11 @@ function init(){
  add(preview,'small',(proposal.kind==='relational'?'Близость ':'Тело '+proposal.body+'% · Тяга ')+proposal.mind+'% · Контроль '+proposal.control+'%')
  add(preview,'small',proposal.reason)
  button(result,'Сохранить запись',()=>{
- if(context().chatId!==c.chatId)return
- const duplicate=data.rules.some(r=>r.person.toLowerCase()===person.toLowerCase()&&r.name.toLowerCase()===habit.toLowerCase()&&row.id<r.end)
+ if(context().chatId!==c.chatId||aiRole.value!==selectedRole||personInput.value.trim()!==person||habitInput.value.trim()!==habit)return
+ const duplicate=data.rules.some(r=>(r.role||((r.person===c.name1)?'player':(r.person===c.name2)?'bot':'npc'))===selectedRole&&r.person.toLowerCase()===person.toLowerCase()&&r.name.toLowerCase()===habit.toLowerCase()&&row.id<r.end)
  if(duplicate){result.textContent='Такая запись уже отслеживается.';return}
  const id=data.rules.length
- data.rules.push({key:id,id:row.id,start:row.now,person,name:habit,kind:proposal.kind,base:proposal.kind==='relational'?0:proposal.body,mind:proposal.mind,control:proposal.control,minutes:0,last:'нет данных',note:proposal.note,effects:defaults,initialReason:proposal.reason,baseline:proposal.baseline,usualEffect:proposal.usualEffect,withdrawalEffect:proposal.withdrawalEffect})
+ data.rules.push({key:id,id:row.id,start:row.now,person,role:selectedRole,name:habit,kind:proposal.kind,base:proposal.kind==='relational'?0:proposal.body,mind:proposal.mind,control:proposal.control,minutes:0,last:'нет данных',note:proposal.note,effects:defaults,initialReason:proposal.reason,baseline:proposal.baseline,usualEffect:proposal.usualEffect,withdrawalEffect:proposal.withdrawalEffect})
  save()
  })
  button(result,'Отмена',()=>{result.replaceChildren()})
