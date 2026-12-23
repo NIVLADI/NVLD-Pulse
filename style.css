@@ -111,3 +111,11 @@ dialog.pulse-dialog[open] {min-height:0 !important;height:fit-content !important
 .pulse-dialog .pulse-editor-actions{display:flex;flex-wrap:wrap;gap:.45em;align-items:center;margin:.45em 0}
 .pulse-dialog .pulse-editor-actions button{width:auto;min-width:7em;margin:0;padding:.5em .8em;white-space:normal;line-height:1.3}
 .pulse-dialog .pulse-editor-actions button:disabled{opacity:.55}
+
+#nvl-pulse .pulse-create {display:grid;grid-template-columns:minmax(0,1fr);gap:.35em;padding:.6em 0}
+#nvl-pulse .pulse-create textarea {min-height:4em;resize:vertical}
+.pulse-offer {padding:.6em;border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:.6em}
+.pulse-offer small {display:block}
+#chat .pulse-offer button {width:auto;height:auto;white-space:normal;margin:.25em;padding:.4em}
+.pulse-notification summary,.pulse-notification .pulse-orb {animation:pulse-notice 2.4s ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){.pulse-notification summary,.pulse-notification .pulse-orb{animation:none;color:#c9a8ff}}

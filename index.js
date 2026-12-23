@@ -1,5 +1,5 @@
 import {storeKey,restoreKey} from './vault.js'
-import {briefState,timeline,stamp,analyze,defaults,initialSource,promptFor,visible,endpoint,request,listModels,suggestDependency,suggestEffects} from './core.js'
+import {estimateInput,briefState,timeline,stamp,analyze,defaults,initialSource,promptFor,visible,endpoint,request,listModels,suggestDependency,suggestEffects} from './core.js'
 const context=()=>SillyTavern.getContext()
 function add(parent,tag,text='',cls=''){
  const e=document.createElement(tag)
@@ -25,7 +25,10 @@ function draw(parent,row,c,status){
  const brief=add(short,'div','','pulse-brief')
  const metadata=c.chatMetadata.pulseV1||{}
  const suggestions=pendingSuggestions
- if(suggestions.length)add(brief,'small','Есть предложение новой записи · '+suggestions.length)
+ for(const suggestion of suggestions){
+ if(row.id===c.chat.findLastIndex(m=>!m.is_user&&!m.is_system))offer(brief,suggestion,row,c,()=>{c.saveMetadataDebounced();redraw?.()})
+ else add(brief,'small','Предложение в настройках · '+suggestion.name)
+ }
  for(const x of list)if(x.paused&&x.event?.present!==false&&x.event?.mind>0)add(brief,'small',(x.role==='player'?'Напоминание для отыгрыша · ':'')+x.person+' — на фоне воздержания напряжение выросло. Срыв не подтверждён.')
  const groups=new Map()
  for(const x of list){
@@ -137,14 +140,46 @@ function draw(parent,row,c,status){
  dialog.showModal()
  })
  open.classList.add('pulse-orb')
+ if(suggestions.length)card.classList.add('pulse-notification')
  open.title='Подробности состояния'
  open.setAttribute('aria-label',open.title)
 }
+let redraw
+function offer(parent,x,row,c,save){
+ const data=c.chatMetadata.pulseV1
+ const line=add(parent,'div','','pulse-offer')
+ add(line,'b','🪻 '+x.person+' · '+x.name)
+ add(line,'p',x.reason)
+ if(x.proof)add(line,'small','«'+x.proof+'»')
+ const rule=data.rules[x.ruleId]
+ const finish=()=>{
+ data.suggestions=data.suggestions.filter(p=>p!==x)
+ data.watched=data.watched?.filter(w=>w.pair!==x.pair)
+ save()
+ }
+ if(rule){
+ button(line,x.action==='resume'?'Подтвердить возобновление':'Поставить на паузу',()=>{rule.paused=x.action!=='resume';finish()})
+ }else{
+ button(line,'Добавить',()=>{
+ if(!row.items.some(r=>r.person===x.person&&r.name===x.name))
+ data.rules.push({...x,key:data.rules.length,id:row.id,start:row.now,base:0,control:70,minutes:0,last:'нет данных',effects:defaults,initialReason:x.reason})
+ finish()
+ })
+ button(line,'Наблюдать',()=>{
+ data.watched=[...(data.watched||[]).filter(w=>w.pair!==x.pair),x]
+ data.suggestions=data.suggestions.filter(p=>p!==x)
+ save()
+ })
+ }
+ button(line,'Пропустить',finish)
+ button(line,'Игнорировать',()=>{(data.ignored??=[]).push(rule?x.pair+'/'+x.action:x.pair);finish()})
+}
 function init(){
+ redraw=refresh
  const drawer=add(document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings'),'div','','inline-drawer')
  drawer.id='nvl-pulse'
  const header=add(drawer,'div','','inline-drawer-toggle inline-drawer-header')
- add(header,'b','🪻 NVLD-Pulse 🪻 · 3.13.0-alpha')
+ add(header,'b','🪻 NVLD-Pulse 🪻 · 3.14.0-alpha')
  add(header,'div','','inline-drawer-icon fa-solid fa-circle-chevron-down down')
  const root=add(drawer,'div','','inline-drawer-content')
  const box=add(root,'details')
@@ -357,24 +392,35 @@ function init(){
  input.type='checkbox'
  input.checked=prefs['scan_'+key]??checked
  label.append(' '+title)
- input.onchange=()=>{prefs['scan_'+key]=input.checked;c.saveSettingsDebounced();countLabel.hidden=!controls.chat.checked}
+ input.onchange=()=>{prefs['scan_'+key]=input.checked;c.saveSettingsDebounced();updateEstimate()}
  controls[key]=input
  }
  const countLabel=add(start,'label','Количество сообщений')
- const count=add(countLabel,'select','','text_pole')
- for(const n of [5,10,15,20])add(count,'option',String(n)).value=String(n)
- count.value=String(prefs.count||5)
+ const count=add(countLabel,'input','','text_pole')
+ Object.assign(count,{type:'number',min:'1',max:'40',step:'1',required:true,value:String(prefs.count||5)})
+ const estimate=add(start,'small')
+ const selection=()=>({bot:controls.bot.checked,player:controls.player.checked,chat:controls.chat.checked,count:controls.chat.checked?+count.value:5})
+ const scan=button(start,'Определить зависимости',()=>run(selection()))
+ function updateEstimate(){
  countLabel.hidden=!controls.chat.checked
- count.onchange=()=>{prefs.count=+count.value;c.saveSettingsDebounced()}
+ const invalid=controls.chat.checked&&!count.checkValidity()
+ scan.disabled=invalid||!available||!!pending
+ if(invalid){estimate.textContent='Введи целое число от 1 до 40.';return}
+ const source=initialSource(c,selection())
+ const tokens=estimateInput(c,source)
+ estimate.textContent=(controls.chat.checked?'Чат · '+source.messages.length+' сообщ. ≈ '+tokens.chat+' токенов. ':'')+'С карточками и инструкциями ≈ '+tokens.total+' входных токенов. Оценка зависит от модели.'
+ }
+ count.oninput=()=>{if(count.checkValidity()){prefs.count=+count.value;c.saveSettingsDebounced()}updateEstimate()}
+ updateEstimate()
  add(start,'small','Отмеченные источники отправляются модели. Новые записи сохраняются автоматически.')
- button(start,'Определить зависимости',()=>run({bot:controls.bot.checked,player:controls.player.checked,chat:controls.chat.checked,count:+count.value})).disabled=!available||!!pending
  if(!ready)add(start,'small','Сначала настрой подключение.')
 
  async function run(selection=null){
  if(pending||!available)return
  const controller=new AbortController()
  pending=controller
- const timeout=setTimeout(()=>controller.abort(),60000)
+ const started=Date.now()
+ const timeout=setTimeout(()=>controller.abort(),selection?180000:90000)
  notice=selection===null?'Анализ сцены…':'Читаю выбранные источники…'
  const connection=api
  const version=JSON.stringify(data.rules)
@@ -392,19 +438,32 @@ function init(){
  const manual=previous.find(e=>e.id===change.id&&e.manualEffect)
  return manual?{...change,currentEffect:manual.currentEffect,manualEffect:true}:change
  })
- if(!source&&discoveries.length){data.suggestions??=[];for(const x of discoveries)if(!data.suggestions.some(p=>p.person===x.person&&p.name===x.name))data.suggestions.push({...x,scene:row.key})}
+ let proposed=0
+ if(!source)for(const x of discoveries){
+ const key=x.pair+'/'+x.action
+ if(data.ignored?.includes(key)||data.ignored?.includes(x.pair))continue
+ const watched=data.watched?.find(w=>w.pair===x.pair)
+ if(watched?.scene===row.key)continue
+ if(watched&&x.action==='observe')x.reason='Повторное наблюдение. '+x.reason
+ data.suggestions??=[]
+ if(data.suggestions.some(p=>p.pair===x.pair&&p.scene===row.key))continue
+ data.suggestions=data.suggestions.filter(p=>p.pair!==x.pair)
+ data.suggestions.push({...x,scene:row.key})
+ proposed++
+ }
+ data.report='Обработка заняла '+((Date.now()-started)/1000).toFixed(1)+' с · '+(source?'сообщений '+source.messages.length+' · добавлено '+discoveries.length:'изменений '+changes.filter(x=>x.body||x.mind||x.control).length+' · предложений '+proposed)
  for(const x of source?discoveries:[]){
  const id=data.rules.length
  data.rules.push({key:id,id:row.id,start:row.now,person:x.person,name:x.name,kind:x.kind,role:x.role,base:0,mind:x.mind,control:70,minutes:0,last:'нет данных',effects:defaults,initialReason:x.reason,baseline:x.baseline,usualEffect:x.usualEffect,withdrawalEffect:x.withdrawalEffect,origin:source?undefined:row.key})
  results.push({id,present:x.present,shown:false,body:0,mind:0,control:0,reason:x.reason})
  }
  if(!source||discoveries.length)data.events[row.key]=results
- if(source&&discoveries.length){prefs.auto=true;c.saveSettingsDebounced()}
+ if(source&&discoveries.length&&prefs.auto==null){prefs.auto=true;c.saveSettingsDebounced()}
  notice=source?'Добавлено записей — '+discoveries.length+'. Прочитано сообщений — '+source.messages.length+(!source.player?' · Нет описания персоны.':'')+(!source.bot?' · Нет описания бота.':''):!results.length?'В сцене нет подтверждённых зависимостей.':''
  save()
  }catch(error){
  console.warn('[NVLD-Pulse] Анализ не выполнен',error)
- if(pending===controller)notice=error.name==='AbortError'?'Время ожидания модели истекло. Попробуй меньше сообщений.':error.message==='json'||error.message==='format'?'Модель вернула неполный или неверный JSON. Попробуй меньше сообщений или другую модель.':'Ошибка подключения к модели. Проверь адрес, ключ и доступность сервера.'
+ if(pending===controller)notice=controller.signal.aborted||error.name==='AbortError'?'Время ожидания модели истекло. Попробуй меньше сообщений.':error.message==='json'||error.message==='format'?'Модель вернула неполный или неверный JSON. Попробуй меньше сообщений или другую модель.':/^HTTP \d+$/.test(error.message)?'Ошибка сервера · '+error.message:'Ошибка подключения к модели. Проверь адрес, ключ и доступность сервера.'
  }finally{
  clearTimeout(timeout)
  if(pending===controller){pending=null;refresh()}
@@ -413,26 +472,25 @@ function init(){
  button(ui,done?'Пересчитать сцену':'Анализировать сцену',()=>run()).disabled=!available||!!pending
  if(done)button(ui,'Отменить анализ сцены',()=>{delete data.events[row.key];for(const r of data.rules)if(r.origin===row.key)r.end=row.id;notice='';save()}).disabled=!!pending
  if(notice)add(ui,'small',notice)
+ if(data.report){
+ const report=add(ui,'details')
+ add(report,'summary','Последний успешный анализ')
+ add(report,'small',data.report)
+ }
  if(!pending&&!row.items.length&&!notice)add(ui,'small','Записей пока нет. Нажми «Определить зависимости» или дождись сцены с явными признаками.')
  if(autoId===row.id&&toggle.checked&&!done&&available&&!pending){void run();return}
- if(data.suggestions?.length){
+ if(data.suggestions?.length||data.watched?.length||data.ignored?.length){
  const pendingBox=add(ui,'details')
- add(pendingBox,'summary','◈ Предложения · '+data.suggestions.length)
- for(const suggestion of [...data.suggestions]){
- const line=add(pendingBox,'div')
- add(line,'b',suggestion.person+' · '+suggestion.name)
- add(line,'small',suggestion.reason)
- button(line,'Добавить',()=>{
- const id=data.rules.length
- data.rules.push({key:id,id:row.id,start:row.now,person:suggestion.person,name:suggestion.name,kind:suggestion.kind,role:suggestion.role,base:0,mind:suggestion.mind,control:70,minutes:0,last:'нет данных',effects:defaults,initialReason:suggestion.reason,baseline:suggestion.baseline,usualEffect:suggestion.usualEffect,withdrawalEffect:suggestion.withdrawalEffect})
- data.suggestions=data.suggestions.filter(p=>p!==suggestion)
- save()
- })
- button(line,'Отклонить',()=>{data.suggestions=data.suggestions.filter(p=>p!==suggestion);save()})
+ add(pendingBox,'summary','◈ Предложения · '+(data.suggestions?.length||0))
+ for(const suggestion of data.suggestions||[])offer(pendingBox,suggestion,row,c,save)
+ for(const w of data.watched||[]){
+ const line=add(pendingBox,'div','Наблюдение · '+w.person+' · '+w.name)
+ button(line,'Снять наблюдение',()=>{data.watched=data.watched.filter(x=>x!==w);save()})
  }
+ if(data.ignored?.length)button(pendingBox,'Сбросить игнорирование',()=>{data.ignored=[];save()})
  }
  const advanced=add(ui,'details')
- add(advanced,'summary','Ручная настройка · '+row.items.length)
+ add(advanced,'summary','Мои записи · '+row.items.length)
  advanced.open=expanded
  advanced.ontoggle=()=>{if(advanced.isConnected)expanded=advanced.open}
  function targetFields(parent,initialRole='bot',initialName=''){
@@ -455,49 +513,121 @@ function init(){
  }
  function edit(old,use=false){
  ui.querySelector('form')?.remove()
- const form=add(advanced,'form')
- function field(title,value='',type='text',max){
- const l=add(form,'label',title)
- const f=add(l,'input','','text_pole')
- f.type=type
- f.value=value
- f.required=true
- if(max){f.min=0;f.max=max;f.step=1}
- return f
+ const form=add(advanced,'form','','pulse-create')
+ const {role,person}=targetFields(form,old?.role||(!old||old.person===c.name2?'bot':old.person===c.name1?'player':'npc'),old?.person)
+ const field=(parent,title,value='',type='text')=>{
+ const input=add(add(parent,'label',title),'input','','text_pole')
+ input.type=type
+ input.value=value
+ return input
  }
- const inferredRole=old?.role==='bot'||old?.role==='player'||old?.role==='npc'?old.role:!old||old.person===c.name2?'bot':old.person===c.name1?'player':'npc'
- const {role,person}=targetFields(form,inferredRole,old?.person)
- const name=field('Привычка или зависимость',old?.name)
- const kind=add(add(form,'label','Тип зависимости'),'select','','text_pole')
- add(kind,'option','Привычка или вещество').value='habit'
- add(kind,'option','Отношения с человеком').value='relational'
+ const fold=title=>{const box=add(form,'details');add(box,'summary',title);return box}
+ const name=field(form,'Зависимость или привычка',old?.name)
+ name.required=true
+ name.placeholder='Например, вейп'
+ const note=add(add(form,'label','Описание и особенности'),'textarea','','text_pole')
+ note.value=old?.note||''
+ note.placeholder='Что известно о персонаже? Можно оставить пустым.'
+ add(form,'small','Введённые факты имеют приоритет. ИИ также получит отмеченные выше источники.')
+ const ai=add(form,'div')
+ const hint=add(form,'small')
+ const levels=fold('Начальные показатели')
+ const percent=(label,n)=>{
+ const input=field(levels,label,n,'number')
+ input.min=0;input.max=100
+ return input
+ }
+ const body=percent('Физический дискомфорт, %',old?.bodyKnown?Math.round(old.body):'')
+ body.placeholder='Неизвестно'
+ const mind=percent('Психологическая тяга, %',old?.mind??40)
+ const control=percent('Самоконтроль, %',old?.control??70)
+ const features=fold('Особенности зависимости')
+ const kind=add(add(features,'label','Тип зависимости'),'select','','text_pole')
+ for(const [v,t] of [['habit','Привычка или вещество'],['relational','Отношения с человеком']])add(kind,'option',t).value=v
  kind.value=old?.kind||'habit'
- const note=field('Как персонаж это проявляет',old?.note||'')
- note.required=false
- note.placeholder='Например, при людях держится спокойно'
- const base=field('Физический дискомфорт, %',old? (Number.isInteger(old.body)?old.body:''):0,'number',100)
- const mind=field('Психологическая тяга, %',old?.mind??40,'number',100)
- const control=field('Самоконтроль, %',old?.control??70,'number',100)
- const minutes=field('Минут на +1 п. п. (0 — только события)',old?.minutes??0,'number',10080)
- const last=field('Последний раз',use?stamp(row.now):old?.last??'нет данных')
- const adaptKind=()=>{
-  for(const input of [base,minutes,last])input.closest('label').hidden=kind.value==='relational'
-  mind.closest('label').firstChild.textContent=kind.value==='relational'?'Потребность в близости, %':'Психологическая тяга, %'
+ const descriptions={}
+ for(const [key,title] of [['baseline','Устойчивое состояние'],['usualEffect','Обычная реакция'],['withdrawalEffect','При ослаблении эффекта или дистанции']]){
+ const input=add(add(features,'label',title),'textarea','','text_pole')
+ input.value=old?.[key]||''
+ descriptions[key]=input
  }
- kind.onchange=adaptKind
- adaptKind()
- const effects=old?.effects??defaults
- if(old)add(form,'small','Новая точка отсчёта с текущего ответа. Укажите целый уровень вручную, если прежний был дробным.')
- add(form,'button',use?'Подтвердить употребление':'Сохранить','menu_button').type='submit'
- button(form,'Отмена',()=>form.remove())
+ const time=fold('Время и периодичность')
+ const mode=add(add(time,'label','Как меняется дискомфорт'),'select','','text_pole')
+ for(const [v,t] of [['auto','Автоматически · оценка ИИ'],['events','Только по явным событиям'],['time','По игровому времени']])add(mode,'option',t).value=v
+ mode.value=old?.minutes?'time':old?.mode||'auto'
+ const minutes=field(time,'Сколько игровых минут занимает рост на 1%',old?.minutes||30,'number')
+ minutes.min=1;minutes.max=10080
+ const explain=add(time,'small')
+ const last=use&&row.now?stamp(row.now):old?.last||''
+ const date=field(time,'Последний эпизод · дата',last.match(/^\d{4}-\d{2}-\d{2}/)?.[0]||'','date')
+ const clock=field(time,'Время',last.match(/\d{2}:\d{2}(:\d{2})?/)?.[0]||'','time')
+ clock.step=1
+ const unknown=field(time,'Время неизвестно','','checkbox')
+ unknown.checked=!clock.value&&!date.value
+ if(last&&last!=='нет данных'&&!clock.value)add(time,'small','Ранее указано · '+last)
+ const now=button(time,'Использовать время сцены',()=>{
+ const value=stamp(row.now)
+ date.value=row.now.dated?value.slice(0,10):''
+ clock.value=value.slice(-8)
+ unknown.checked=false
+ sync()
+ })
+ now.disabled=!row.now||!!row.error
+ function sync(){
+ const rel=kind.value==='relational'
+ body.disabled=body.parentElement.hidden=time.hidden=rel
+ mind.parentElement.firstChild.textContent=rel?'Потребность в близости, %':'Психологическая тяга, %'
+ minutes.disabled=minutes.parentElement.hidden=rel||mode.value!=='time'
+ explain.textContent=mode.value==='time'?'От текущей сцены по меткам Info. Например, 30 минут дают +6 пунктов за три часа.':mode.value==='events'?'Только явно описанное изменение состояния.':'ИИ учитывает ощущения и особенности персонажа.'
+ date.disabled=clock.disabled=rel||unknown.checked
+ }
+ kind.onchange=mode.onchange=unknown.onchange=sync
+ sync()
+ const touched=new Set()
+ form.addEventListener('input',e=>touched.add(e.target))
+ const draft=()=>JSON.stringify([...form.elements].map(el=>[el.value,el.checked]))
+ const fill=button(ai,'✦ Дополнить с помощью ИИ',async()=>{
+ if(!ready){hint.textContent='Настрой подключение или сохрани вручную.';return}
+ if(!person.value.trim()||!name.value.trim()){hint.textContent='Укажи имя и привычку.';return}
+ if(controls.chat.checked&&!count.checkValidity()){hint.textContent='Проверь количество сообщений.';return}
+ const snapshot=draft()
+ fill.disabled=true
+ hint.textContent='Подготавливаю предложение…'
+ try{
+ const proposal=await suggestDependency(c,api,person.value.trim(),name.value.trim(),initialSource(c,selection()),AbortSignal.timeout(120000),role.value,note.value.trim())
+ if(!form.isConnected||draft()!==snapshot){fill.disabled=false;hint.textContent='Форма изменилась. Повтори запрос.';return}
+ const inputs={note,kind,body,mind,control,...descriptions}
+ const before=Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v.value]))
+ for(const [key,input] of Object.entries(inputs)){
+ if(!touched.has(input)&&(!input.value.trim()||(!old&&((key==='mind'&&input.value==='40')||(key==='control'&&input.value==='70')||(key==='kind'&&input.value==='habit')))))input.value=proposal[key]??''
+ }
+ sync()
+ features.open=levels.open=true
+ hint.textContent=proposal.reason+' Проверь поля перед сохранением.'
+ const undo=button(ai,'Отменить заполнение',()=>{for(const [k,v] of Object.entries(inputs))v.value=before[k];sync();undo.remove();fill.disabled=false;hint.textContent=''})
+ }catch{hint.textContent='ИИ не ответил или вернул неверный формат. Можно сохранить вручную.';fill.disabled=false}
+ })
+ const actions=add(form,'div','','pulse-actions')
+ add(actions,'button','Сохранить','menu_button').type='submit'
+ button(actions,'Отмена',()=>form.remove())
+ form.noValidate=true
  form.onsubmit=e=>{
  e.preventDefault()
- if(!person.value.trim()||!name.value.trim())return
+ const invalid=[...form.elements].find(el=>el.willValidate&&!el.validity.valid)
+ if(invalid){const box=invalid.closest('details');if(box)box.open=true;invalid.reportValidity();return}
+ if(!person.value.trim()||!name.value.trim()){hint.textContent='Нужны имя и название.';return}
+ if(row.items.some(x=>x.key!==old?.key&&x.person===person.value.trim()&&x.name.toLowerCase()===name.value.trim().toLowerCase()&&(!x.role||x.role===role.value))){hint.textContent='Запись уже существует.';return}
+ const rel=kind.value==='relational'
+ const when=unknown.checked?(old?.last&&!/\d{2}:\d{2}/.test(old.last)?old.last:'нет данных'):[date.value,clock.value].filter(Boolean).join(' ')
+ if(!rel&&!unknown.checked&&!when){time.open=true;hint.textContent='Выбери дату или время.';return}
  if(old)data.rules[old.key].end=row.id
- data.rules.push({key:data.rules.length,id:row.id,start:row.now,role:role.value,kind:kind.value,person:person.value.trim(),name:name.value.trim(),bodyKnown:kind.value!=='relational',base:kind.value==='relational'?0:+base.value,minutes:kind.value==='relational'?0:+minutes.value,effects,note:note.value.trim(),mind:+mind.value,control:+control.value,last:kind.value==='relational'?'нет данных':last.value})
+ const unrelated=x=>x.person!==person.value.trim()||x.name.toLowerCase()!==name.value.trim().toLowerCase()||x.role!==role.value
+ data.watched=data.watched?.filter(unrelated)
+ data.suggestions=data.suggestions?.filter(unrelated)
+ data.rules.push({key:data.rules.length,id:row.id,start:row.now,role:role.value,person:person.value.trim(),name:name.value.trim(),kind:kind.value,note:note.value.trim(),bodyKnown:!rel&&body.value!=='',base:rel?0:+body.value,mind:+(mind.value||40),control:+(control.value||70),mode:mode.value,minutes:minutes.disabled?0:+minutes.value,paused:!!old?.paused,effects:old?.effects||defaults,last:rel?'нет данных':when,...Object.fromEntries(Object.entries(descriptions).map(([k,v])=>[k,v.value.trim()]))})
  save()
  }
- person.focus()
+ role.focus()
  }
  for(const x of row.items){
  const line=add(advanced,'div')
@@ -512,48 +642,8 @@ function init(){
  button(line,'Удалить',()=>{if(confirm('Удалить зависимость из отслеживания с этого ответа?')){data.rules[x.key].end=row.id;save()}})
  }
  }
- button(advanced,'＋ Добавить вручную',()=>edit())
- const ai=add(ui,'details')
- add(ai,'summary','Добавить с помощью ИИ')
- const {role:aiRole,person:personInput}=targetFields(ai)
- const habitLabel=add(ai,'label','Зависимость или привычка')
- const habitInput=add(habitLabel,'input','','text_pole')
- habitInput.placeholder='Например, курение или никотин'
- add(ai,'small','Модель изучит отмеченные источники первоначального анализа. После ответа проверь описание и начальные показатели перед сохранением.')
- const result=add(ai,'div')
- button(ai,'Подготовить запись',async()=>{
- const person=personInput.value.trim(),habit=habitInput.value.trim(),selectedRole=aiRole.value
- if(!person||!habit){result.textContent='Укажи персонажа и зависимость.';return}
- if(!ready){result.textContent='Сначала настрой подключение.';return}
- if(pending){result.textContent='Дождись завершения текущего анализа.';return}
- const selection={bot:prefs.scan_bot??true,player:prefs.scan_player??true,chat:prefs.scan_chat??false,count:prefs.count||5}
- const source=initialSource(c,selection)
- if(!source.bot&&!source.player&&!source.messages.length){result.textContent='Отметь хотя бы один источник первоначального анализа.';return}
- result.textContent='Модель подготавливает запись…'
- const controller=new AbortController()
- pending=controller
- const timeout=setTimeout(()=>controller.abort(),60000)
- try{
- const proposal=await suggestDependency(c,api,person,habit,source,controller.signal,selectedRole)
- if(controller.signal.aborted||context().chatId!==c.chatId||aiRole.value!==selectedRole||personInput.value.trim()!==person||habitInput.value.trim()!==habit||JSON.stringify(initialSource(context(),selection))!==JSON.stringify(source)){result.textContent='Данные изменились. Повтори запрос.';return}
- result.replaceChildren()
- const preview=add(result,'div')
- add(preview,'b',proposal.person+' · '+proposal.habit)
- add(preview,'p',proposal.note||'Описание не предложено.')
- add(preview,'small',(proposal.kind==='relational'?'Близость ':'Тело '+proposal.body+'% · Тяга ')+proposal.mind+'% · Контроль '+proposal.control+'%')
- add(preview,'small',proposal.reason)
- button(result,'Сохранить запись',()=>{
- if(context().chatId!==c.chatId||aiRole.value!==selectedRole||personInput.value.trim()!==person||habitInput.value.trim()!==habit)return
- const duplicate=data.rules.some(r=>(r.role||((r.person===c.name1)?'player':(r.person===c.name2)?'bot':'npc'))===selectedRole&&r.person.toLowerCase()===person.toLowerCase()&&r.name.toLowerCase()===habit.toLowerCase()&&row.id<r.end)
- if(duplicate){result.textContent='Такая запись уже отслеживается.';return}
- const id=data.rules.length
- data.rules.push({key:id,id:row.id,start:row.now,person,role:selectedRole,name:habit,kind:proposal.kind,base:proposal.kind==='relational'?0:proposal.body,mind:proposal.mind,control:proposal.control,minutes:0,last:'нет данных',note:proposal.note,effects:defaults,initialReason:proposal.reason,baseline:proposal.baseline,usualEffect:proposal.usualEffect,withdrawalEffect:proposal.withdrawalEffect})
- save()
- })
- button(result,'Отмена',()=>{result.replaceChildren()})
- }catch(error){result.textContent=error.name==='AbortError'?'Модель не ответила вовремя.':error.message==='json'||error.message==='format'?'Модель вернула неподходящий ответ. Попробуй другую модель.':'Не удалось подготовить запись. Проверь подключение.'}
- finally{clearTimeout(timeout);if(pending===controller)pending=null}
- })
+ const create=button(ui,'＋ Добавить зависимость',()=>{advanced.open=true;edit()})
+ ui.insertBefore(create,advanced)
  }
  const c=context()
  let analysisTimer
